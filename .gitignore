@@ -1,0 +1,42 @@
+# Binaries
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+
+# Go
+vendor/
+*.prof
+coverage.out
+coverage.html
+
+# Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+
+# Env / secrets
+.env
+.env.local
+*.pem
+
+# Docker
+.docker/
+
+# Bench artifacts (keep BENCHMARKS.md committed; raw runs are reproducible)
+bench-output/
+*.hdr
+loadtest/results/
+loadtest/accounts.txt
+
+# TLA+ artifacts
+specs/*.toolbox/
+specs/states/
+specs/Idempotency_TTrace_*.tla
+specs/Idempotency_TTrace_*.bin
+
+# Local postgres data if anyone mounts it
+pgdata/
