@@ -1,0 +1,101 @@
+-- ledger-go core schema
+--
+-- Design invariants (verified by tests + reconcile script):
+--   I1  for every transfer T, sum(entries.amount where transfer_id = T) = 0,
+--       grouped by asset_code (per-asset debits = credits, multi-leg safe).
+--   I2  posted entries are append-only. Updates are forbidden via trigger.
+--   I3  account.balance is a materialized helper. It MUST equal
+--       sum(entries.amount where account_id = A and posted_at IS NOT NULL)
+--       for the account's asset_code.
+--   I4  amounts are integer minor units (cents/satoshi/etc). Float forbidden.
+--   I5  a transfer in state 'pending' has entries.posted_at IS NULL.
+--       Posting flips status -> 'posted' AND sets posted_at on all legs.
+--   I6  reversals are NEW entries with negated amounts. We never DELETE.
+--
+-- Lock-ordering rule (deadlock-free by construction, modulo bugs the
+-- property tests are designed to find):
+--   When a transaction touches N accounts, lock them in ascending account_id
+--   order (UUID byte order is total). The transfer() function enforces this.
+
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+CREATE TYPE transfer_status AS ENUM ('pending', 'posted', 'voided');
+
+CREATE TABLE accounts (
+    id           UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+    name         TEXT        NOT NULL,
+    asset_code   TEXT        NOT NULL,
+    asset_scale  SMALLINT    NOT NULL CHECK (asset_scale BETWEEN 0 AND 18),
+    balance      BIGINT      NOT NULL DEFAULT 0,
+    allow_negative BOOLEAN   NOT NULL DEFAULT FALSE,
+    version      BIGINT      NOT NULL DEFAULT 0,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX accounts_asset_idx ON accounts(asset_code);
+
+CREATE TABLE transfers (
+    id              UUID            PRIMARY KEY DEFAULT gen_random_uuid(),
+    status          transfer_status NOT NULL DEFAULT 'pending',
+    asset_code      TEXT            NOT NULL,
+    metadata        JSONB           NOT NULL DEFAULT '{}'::jsonb,
+    created_at      TIMESTAMPTZ     NOT NULL DEFAULT now(),
+    posted_at       TIMESTAMPTZ,
+    voided_at       TIMESTAMPTZ,
+    reverses        UUID            REFERENCES transfers(id),
+    CHECK ( (status = 'posted' AND posted_at IS NOT NULL)
+         OR (status = 'pending' AND posted_at IS NULL)
+         OR (status = 'voided' AND voided_at IS NOT NULL) )
+);
+
+CREATE INDEX transfers_status_idx ON transfers(status);
+CREATE INDEX transfers_created_at_idx ON transfers(created_at);
+CREATE INDEX transfers_reverses_idx ON transfers(reverses) WHERE reverses IS NOT NULL;
+
+-- Append-only entries table. UPDATE/DELETE blocked by triggers below.
+CREATE TABLE entries (
+    id            BIGSERIAL    PRIMARY KEY,
+    transfer_id   UUID         NOT NULL REFERENCES transfers(id),
+    account_id    UUID         NOT NULL REFERENCES accounts(id),
+    asset_code    TEXT         NOT NULL,
+    amount        BIGINT       NOT NULL CHECK (amount <> 0),
+    direction     SMALLINT     NOT NULL CHECK (direction IN (-1, 1)),
+    posted_at     TIMESTAMPTZ,
+    created_at    TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    CHECK (
+        (direction = 1 AND amount > 0) OR (direction = -1 AND amount < 0)
+    )
+);
+
+CREATE INDEX entries_account_idx     ON entries(account_id);
+CREATE INDEX entries_transfer_idx    ON entries(transfer_id);
+CREATE INDEX entries_account_posted  ON entries(account_id) WHERE posted_at IS NOT NULL;
+
+-- Append-only enforcement.
+CREATE OR REPLACE FUNCTION entries_no_mutation() RETURNS trigger AS $$
+BEGIN
+    IF TG_OP = 'UPDATE' AND OLD.posted_at IS NOT NULL THEN
+        RAISE EXCEPTION 'entries are append-only once posted (id=%)', OLD.id
+            USING ERRCODE = 'check_violation';
+    END IF;
+    IF TG_OP = 'UPDATE' AND OLD.posted_at IS NULL AND NEW.posted_at IS NOT NULL THEN
+        IF NEW.account_id <> OLD.account_id
+           OR NEW.amount     <> OLD.amount
+           OR NEW.direction  <> OLD.direction
+           OR NEW.transfer_id<> OLD.transfer_id
+           OR NEW.asset_code <> OLD.asset_code THEN
+            RAISE EXCEPTION 'only posted_at may be updated on a pending entry'
+                USING ERRCODE = 'check_violation';
+        END IF;
+    END IF;
+    IF TG_OP = 'DELETE' THEN
+        RAISE EXCEPTION 'entries cannot be deleted (id=%)', OLD.id
+            USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END $$ LANGUAGE plpgsql;
+
+CREATE TRIGGER entries_no_mutation_trg
+    BEFORE UPDATE OR DELETE ON entries
+    FOR EACH ROW EXECUTE FUNCTION entries_no_mutation();
+
