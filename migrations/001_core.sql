@@ -99,3 +99,17 @@ CREATE TRIGGER entries_no_mutation_trg
     BEFORE UPDATE OR DELETE ON entries
     FOR EACH ROW EXECUTE FUNCTION entries_no_mutation();
 
+-- Idempotency. Single source of truth: Postgres. Redis is optional cache.
+-- Idempotency keys carry the cached response so retries return the same payload.
+CREATE TABLE idempotency_keys (
+    key            TEXT        PRIMARY KEY,
+    request_hash   BYTEA       NOT NULL,
+    transfer_id    UUID        REFERENCES transfers(id),
+    response_code  INTEGER     NOT NULL,
+    response_body  JSONB       NOT NULL,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    state          TEXT        NOT NULL CHECK (state IN ('in_flight','completed'))
+);
+
+CREATE INDEX idempotency_created_at_idx ON idempotency_keys(created_at);
+
