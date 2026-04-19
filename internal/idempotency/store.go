@@ -19,7 +19,7 @@ var (
 
 type StoredResponse struct {
 	Code int    `json:"code"`
-	Body string `json:"body"`
+	Body []byte `json:"body"`
 }
 
 type Store struct {
@@ -44,7 +44,7 @@ func (s *Store) BeginOrLookup(ctx context.Context, tx pgx.Tx, key string, hash [
 		state    string
 		gotHash  []byte
 		respCode int
-		respBody string
+		respBody []byte
 	)
 	err = tx.QueryRow(ctx, `
 		SELECT state, request_hash, response_code, response_body
@@ -65,21 +65,21 @@ func (s *Store) BeginOrLookup(ctx context.Context, tx pgx.Tx, key string, hash [
 
 	_, err = tx.Exec(ctx, `
 		INSERT INTO idempotency_keys (key, request_hash, response_code, response_body, state)
-		VALUES ($1, $2, 0, '{}'::jsonb, 'in_flight')`, key, hash)
+		VALUES ($1, $2, 0, ''::bytea, 'in_flight')`, key, hash)
 	if err != nil {
 		return nil, false, err
 	}
 	return nil, true, nil
 }
 
-func (s *Store) Complete(ctx context.Context, tx pgx.Tx, key string, code int, body string, transferID *[16]byte) error {
+func (s *Store) Complete(ctx context.Context, tx pgx.Tx, key string, code int, body []byte, transferID *[16]byte) error {
 	var transferArg any
 	if transferID != nil {
 		transferArg = uuidString(*transferID)
 	}
 	tag, err := tx.Exec(ctx, `
 		UPDATE idempotency_keys
-		SET state='completed', response_code=$2, response_body=$3::jsonb, transfer_id=$4::uuid
+		SET state='completed', response_code=$2, response_body=$3::bytea, transfer_id=$4::uuid
 		WHERE key=$1 AND state='in_flight'`,
 		key, code, body, transferArg)
 	if err != nil {

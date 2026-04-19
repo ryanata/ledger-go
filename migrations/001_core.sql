@@ -100,13 +100,16 @@ CREATE TRIGGER entries_no_mutation_trg
     FOR EACH ROW EXECUTE FUNCTION entries_no_mutation();
 
 -- Idempotency. Single source of truth: Postgres. Redis is optional cache.
--- Idempotency keys carry the cached response so retries return the same payload.
+-- response_body is BYTEA (not JSONB) because the API contract requires byte-
+-- identical replay: clients that hash response bodies for retry verification
+-- (e.g. Stripe-style) must see the exact same bytes on every retry. JSONB
+-- re-canonicalizes keys and would break that contract.
 CREATE TABLE idempotency_keys (
     key            TEXT        PRIMARY KEY,
     request_hash   BYTEA       NOT NULL,
     transfer_id    UUID        REFERENCES transfers(id),
     response_code  INTEGER     NOT NULL,
-    response_body  JSONB       NOT NULL,
+    response_body  BYTEA       NOT NULL,
     created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
     state          TEXT        NOT NULL CHECK (state IN ('in_flight','completed'))
 );
