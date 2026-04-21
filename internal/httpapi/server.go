@@ -216,7 +216,39 @@ func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(respBody)
 }
 
+func (s *Server) completeInNewTx(ctx context.Context, key string, code int, body []byte, transferID *[16]byte) error {
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := s.Idem.Complete(ctx, tx, key, code, body, transferID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
 
+// reserveIdemKey runs BeginOrLookup in its own committed transaction. We
+// commit the in_flight reservation before starting ledger work because the
+// alternative -- one big tx around reservation + post_transfer + complete --
+// must rollback on any post_transfer failure (SQLSTATE 25P02 aborts the tx),
+// which would also rollback the reservation, leaving retries to re-run the
+// ledger logic non-deterministically.
+func (s *Server) reserveIdemKey(ctx context.Context, key string, hash []byte) (*idempotency.StoredResponse, error) {
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	stored, _, err := s.Idem.BeginOrLookup(ctx, tx, key, hash)
+	if err != nil {
+		return nil, err
+	}
+	if cerr := tx.Commit(ctx); cerr != nil {
+		return nil, cerr
+	}
+	return stored, nil
+}
 
 func (s *Server) postWithinTx(ctx context.Context, tx pgx.Tx, in ledger.PostInput) ([16]byte, error) {
 	legsJSON, err := marshalLegsForSQL(in.Legs)
