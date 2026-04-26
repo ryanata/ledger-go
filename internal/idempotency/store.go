@@ -12,9 +12,10 @@ import (
 )
 
 var (
-	ErrConflict  = errors.New("idempotency: request hash differs from prior request with same key")
-	ErrNoSuchKey = errors.New("idempotency: no such key")
-	ErrCompleted = errors.New("idempotency: already completed")
+	ErrConflict   = errors.New("idempotency: request hash differs from prior request with same key")
+	ErrInFlight   = errors.New("idempotency: prior request still in flight")
+	ErrNoSuchKey  = errors.New("idempotency: no such key")
+	ErrCompleted  = errors.New("idempotency: already completed")
 )
 
 type StoredResponse struct {
@@ -40,6 +41,18 @@ func HashRequest(method, path string, body []byte) []byte {
 }
 
 func (s *Store) BeginOrLookup(ctx context.Context, tx pgx.Tx, key string, hash []byte) (existing *StoredResponse, isNew bool, err error) {
+	row := tx.QueryRow(ctx, `
+		INSERT INTO idempotency_keys (key, request_hash, response_code, response_body, state)
+		VALUES ($1, $2, 0, ''::bytea, 'in_flight')
+		ON CONFLICT (key) DO NOTHING
+		RETURNING key`, key, hash)
+	var k string
+	if err := row.Scan(&k); err == nil {
+		return nil, true, nil
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, err
+	}
+
 	var (
 		state    string
 		gotHash  []byte
@@ -50,26 +63,20 @@ func (s *Store) BeginOrLookup(ctx context.Context, tx pgx.Tx, key string, hash [
 		SELECT state, request_hash, response_code, response_body
 		FROM idempotency_keys WHERE key = $1 FOR UPDATE`, key).
 		Scan(&state, &gotHash, &respCode, &respBody)
-	if err == nil {
-		if !bytesEqual(gotHash, hash) {
-			return nil, false, ErrConflict
-		}
-		if state == "completed" {
-			return &StoredResponse{Code: respCode, Body: respBody}, false, nil
-		}
-		return nil, false, fmt.Errorf("idempotency: unknown state %q", state)
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return nil, false, err
-	}
-
-	_, err = tx.Exec(ctx, `
-		INSERT INTO idempotency_keys (key, request_hash, response_code, response_body, state)
-		VALUES ($1, $2, 0, ''::bytea, 'in_flight')`, key, hash)
 	if err != nil {
 		return nil, false, err
 	}
-	return nil, true, nil
+	if !bytesEqual(gotHash, hash) {
+		return nil, false, ErrConflict
+	}
+	switch state {
+	case "in_flight":
+		return nil, false, ErrInFlight
+	case "completed":
+		return &StoredResponse{Code: respCode, Body: respBody}, false, nil
+	default:
+		return nil, false, fmt.Errorf("idempotency: unknown state %q", state)
+	}
 }
 
 func (s *Store) Complete(ctx context.Context, tx pgx.Tx, key string, code int, body []byte, transferID *[16]byte) error {
