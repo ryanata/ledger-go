@@ -116,3 +116,29 @@ CREATE TABLE idempotency_keys (
 
 CREATE INDEX idempotency_created_at_idx ON idempotency_keys(created_at);
 
+-- Outbox is LIST-partitioned on (published_at IS NULL). The unpublished
+-- partition stays small (relay drains it); the published partition holds
+-- history. This avoids the dead-tuple/index-bloat pathology of a single
+-- table whose rows are repeatedly updated from unpublished to published.
+-- See docs/outbox.md for the analysis.
+--
+-- A LIST partition by an expression cannot have a PRIMARY KEY (Postgres
+-- requires every column referenced by the partition key to be in the PK,
+-- and expression-keys are not columns). We use a per-partition UNIQUE on
+-- id instead, which is enough since no FK references outbox.id.
+CREATE TABLE outbox (
+    id           BIGSERIAL,
+    aggregate_id UUID        NOT NULL,
+    event_type   TEXT        NOT NULL,
+    payload      JSONB       NOT NULL,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    published_at TIMESTAMPTZ
+) PARTITION BY LIST ((published_at IS NULL));
+
+CREATE TABLE outbox_unpublished PARTITION OF outbox FOR VALUES IN (true);
+CREATE TABLE outbox_published   PARTITION OF outbox FOR VALUES IN (false);
+
+CREATE UNIQUE INDEX outbox_unpublished_id_uniq ON outbox_unpublished(id);
+CREATE UNIQUE INDEX outbox_published_id_uniq   ON outbox_published(id);
+CREATE INDEX outbox_unpublished_created_idx    ON outbox_unpublished(created_at);
+CREATE INDEX outbox_published_aggregate_idx    ON outbox_published(aggregate_id);
