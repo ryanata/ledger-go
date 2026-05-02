@@ -1,0 +1,44 @@
+{
+  "title": "ledger-go",
+  "uid": "ledger-go",
+  "schemaVersion": 39,
+  "version": 1,
+  "panels": [
+    {
+      "type": "stat",
+      "title": "Throughput (rps, posted+rejected)",
+      "gridPos": {"x": 0, "y": 0, "w": 6, "h": 4},
+      "targets": [
+        {"expr": "sum(rate(ledger_transfer_total[1m]))", "refId": "A"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Latency p50 / p99 / p99.9 (s)",
+      "gridPos": {"x": 6, "y": 0, "w": 18, "h": 8},
+      "targets": [
+        {"expr": "histogram_quantile(0.50, sum(rate(ledger_transfer_seconds_bucket[1m])) by (le))", "legendFormat": "p50", "refId": "p50"},
+        {"expr": "histogram_quantile(0.99, sum(rate(ledger_transfer_seconds_bucket[1m])) by (le))", "legendFormat": "p99", "refId": "p99"},
+        {"expr": "histogram_quantile(0.999, sum(rate(ledger_transfer_seconds_bucket[1m])) by (le))", "legendFormat": "p99.9", "refId": "p999"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Outcomes by category",
+      "gridPos": {"x": 0, "y": 8, "w": 24, "h": 8},
+      "targets": [
+        {"expr": "sum by (outcome) (rate(ledger_transfer_total[1m]))", "legendFormat": "{{outcome}}", "refId": "A"}
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Idempotency replays / in-flight / conflicts",
+      "gridPos": {"x": 0, "y": 16, "w": 12, "h": 4},
+      "targets": [
+        {"expr": "sum(rate(ledger_idempotency_replay_total[1m]))",   "legendFormat": "replay/s",   "refId": "A"},
+        {"expr": "sum(rate(ledger_idempotency_in_flight_total[1m]))","legendFormat": "in_flight/s","refId": "B"},
+        {"expr": "sum(rate(ledger_idempotency_conflict_total[1m]))", "legendFormat": "conflict/s", "refId": "C"}
+      ]
+    }
+  ]
+}
